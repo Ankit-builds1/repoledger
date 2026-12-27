@@ -1,4 +1,4 @@
-<h1 align="center">✦&nbsp; RepoLedger</h1>
+<h1 align="center">📒&nbsp; RepoLedger</h1>
 
 <p align="center"><strong>GitHub, Notion and demo health sync for MCP clients</strong><br>
 11 tools &nbsp;·&nbsp; 1 portable skill &nbsp;·&nbsp; SQLite history &nbsp;·&nbsp; Python 3.11+</p>
