@@ -1,9 +1,9 @@
 # RepoLedger
 
-[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
-[![MCP FastMCP v1](https://img.shields.io/badge/MCP-FastMCP%201.x-000000)](https://github.com/modelcontextprotocol/python-sdk)
-[![Transport: stdio](https://img.shields.io/badge/transport-stdio%20only-2E7D32)](#architecture)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python 3.11+](assets/badges/python.svg)](https://www.python.org/)
+[![MCP FastMCP 1.x](assets/badges/mcp.svg)](https://github.com/modelcontextprotocol/python-sdk)
+[![Transport: stdio only](assets/badges/transport.svg)](#architecture--data-flow)
+[![License: MIT](assets/badges/license.svg)](LICENSE)
 
 **Local-only Model Context Protocol (MCP) server and portable Agent Skill** for syncing GitHub repositories with a Notion project tracker, tracking live demo uptime regressions in SQLite, auditing launch readiness, detecting stale projects, exporting portfolio files, and preparing strictly grounded launch copy and resume bullets.
 
