@@ -1,111 +1,166 @@
 # RepoLedger
 
-RepoLedger is a local-only Model Context Protocol (MCP) server and portable Agent Skill for managing a developer's GitHub repositories, Notion project tracker, live demo uptime history, portfolio exports, and grounded launch or resume copy from any MCP-compatible AI client.
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![MCP FastMCP v1](https://img.shields.io/badge/MCP-FastMCP%201.x-000000)](https://github.com/modelcontextprotocol/python-sdk)
+[![Transport: stdio](https://img.shields.io/badge/transport-stdio%20only-2E7D32)](#architecture)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-It runs strictly over `stdio` transport on your own machine. No cloud deployment, hosted backend, or external database is required.
+**Local-only Model Context Protocol (MCP) server and portable Agent Skill** for syncing GitHub repositories with a Notion project tracker, tracking live demo uptime regressions in SQLite, auditing launch readiness, detecting stale projects, exporting portfolio files, and preparing strictly grounded launch copy and resume bullets.
 
-## What It Includes
+Runs strictly over `stdio` on your machine. No cloud deployment, hosted server, external database, or telemetry is included or required.
 
-- **11 `FastMCP` tools** for GitHub-to-Notion diffing, metadata extraction, async live demo checks, SQLite regression tracking, launch-readiness audits, stale-project detection, JSON/Markdown exports, and grounded copy/resume evidence briefs.
-- **Portable Agent Skill (`skills/repoledger/SKILL.md`)** instructing any AI agent to preview writes first, confirm before mutating Notion, stay grounded in returned repo data, and troubleshoot missing credentials.
-- **Zero hardcoded identity**: every username, token, Notion database ID, and property name is loaded from environment variables or tool arguments.
-- **Optional external monitor hook (`HEALTH_STATUS_FILE`)**: ingest a local JSON status file from tools such as DeployGuard AI without making it a dependency.
+---
 
-## Architecture
+## Table of Contents
+
+- [Why RepoLedger](#why-repoledger)
+- [Architecture & Data Flow](#architecture--data-flow)
+- [Safety & Grounding Guarantees](#safety--grounding-guarantees)
+- [Quick Start](#quick-start)
+- [Environment & Credentials Setup](#environment--credentials-setup)
+- [MCP Client Configuration](#mcp-client-configuration)
+- [Portable Agent Skill](#portable-agent-skill)
+- [Tool Reference (11 Tools)](#tool-reference-11-tools)
+- [Live Demo Health History & External Monitors](#live-demo-health-history--external-monitors)
+- [Portfolio Exports](#portfolio-exports)
+- [Prompt Cookbook](#prompt-cookbook)
+- [Troubleshooting](#troubleshooting)
+- [Project Layout & Development](#project-layout--development)
+- [Security & Privacy](#security--privacy)
+- [License](#license)
+
+---
+
+## Why RepoLedger
+
+Keeping a developer portfolio accurate usually breaks down across four disconnected places:
+
+| Pain Point | How RepoLedger Handles It |
+| --- | --- |
+| Notion project trackers drift behind GitHub | `diff_github_vs_notion` and `sync_all_projects` normalize GitHub URLs and preview every missing or extra row before writing. |
+| Deployed demos silently go down after launch | `check_demo_health` runs concurrent `HEAD` → `GET` checks and persists history in local SQLite to flag `HEALTHY` → `DOWN`/`TIMEOUT` regressions. |
+| Repos ship missing READMEs, licenses, topics, or working links | `audit_repo` produces a pass/fail checklist with prioritized fixes and optional README link verification. |
+| AI-generated launch posts and resume bullets invent metrics | `draft_project_copy` and `generate_resume_bullets` extract repo facts and verbatim README metrics only, requiring `[metric]` placeholders otherwise. |
+
+---
+
+## Architecture & Data Flow
 
 ```mermaid
 flowchart LR
-    Client["MCP Client\n(Claude Desktop / Codex / Antigravity)"] <-->|"stdio (JSON-RPC)"| Server["RepoLedger Server\nFastMCP (11 tools)"]
-    Skill["skills/repoledger/SKILL.md"] -.->|"safety & workflow rules"| Client
-    Server --> GH["GitHub REST API"]
-    Server --> Notion["Notion API\n(configurable schema)"]
-    Server --> Checker["Async Health Checker\n(HEAD -> GET fallback)"]
-    Checker --> SQLite["SQLite History\n./data/health_history.db"]
-    External["Optional JSON File\nHEALTH_STATUS_FILE"] -.-> Checker
-    Server --> Exporter["Portfolio Exporter\nJSON / Markdown"]
+    Client["MCP Client (Claude Desktop / Codex / Antigravity / Cursor)"] <-->|"stdio (JSON-RPC)"| Server["RepoLedger Server (FastMCP)"]
+    Skill["skills/repoledger/SKILL.md"] -.->|"preview-first & grounding rules"| Client
+    Server --> GH["GitHub REST API v2022-11-28"]
+    Server --> Notion["Notion API v2022-06-28"]
+    Server --> Checker["Async Health Checker (HEAD -> GET fallback)"]
+    Checker --> SQLite["Local SQLite (./data/health_history.db)"]
+    External["Optional JSON File (HEALTH_STATUS_FILE)"] -.->|"read-only enrichment"| Checker
+    Server --> Auditor["Auditor & Stale Detector"]
+    Auditor --> SQLite
+    Server --> Copy["Copy & Resume Grounding Helpers"]
+    Server --> Exporter["Exporter (JSON / Markdown)"]
 ```
 
-All diagnostic logging is written to `stderr` so `stdout` stays reserved for MCP `stdio` framing.
+### Safe End-to-End Sync Flow
 
-## Tool Reference
+```mermaid
+sequenceDiagram
+    participant User
+    participant Agent as MCP Client + SKILL.md
+    participant Server as RepoLedger (stdio)
+    participant GH as GitHub API
+    participant DB as SQLite Health DB
+    participant Notion as Notion API
 
-| Tool | Purpose | Mutates State? |
-| --- | --- | --- |
-| `diff_github_vs_notion` | Compare public GitHub repos against Notion rows using normalized GitHub URLs. | Read-only |
-| `extract_repo_metadata` | Fetch description, topics, language, homepage, license, README snippet, and manifest hints (`requirements.txt`, `pyproject.toml`, `package.json`, `Dockerfile`). | Read-only |
-| `check_demo_health` | Check URLs concurrently (`HEAD` with `GET` fallback), detect `HEALTHY` → `DOWN`/`TIMEOUT` regressions, and optionally save to SQLite. | Local SQLite when `save_history=True` |
-| `get_health_history` | Read recent SQLite check entries, consecutive failure counts, and regression events for one URL or all tracked URLs. | Read-only |
-| `upsert_notion_project` | Create or update a Notion row matched by normalized `GitHub URL`. Defaults to `dry_run=True`. | Notion write only when `dry_run=False` |
-| `sync_all_projects` | Diff GitHub vs. Notion, extract metadata for missing repos, optionally run health checks, and preview or apply Notion creates. | Notion write only when `dry_run=False` |
-| `audit_repo` | Evaluate launch readiness (README, description, license, topics, homepage/demo URL, optional README link check) and return prioritized fixes. | Read-only |
-| `find_stale_or_archived_projects` | Cross-reference GitHub, Notion (when configured), and SQLite health history for archived repos, repos inactive ≥ `stale_days`, and repeated demo failures. | Read-only |
-| `draft_project_copy` | Package verified repo facts, README highlights, and a brief for `"portfolio_card"`, `"linkedin"`, or `"x_post"` copy. | Read-only |
-| `generate_resume_bullets` | Extract verified architecture/tool facts and verbatim README metrics with `[metric]` placeholder rules for `"software"`, `"ml"`, `"backend"`, `"fullstack"`, etc. | Read-only |
-| `export_projects` | Export Notion or GitHub projects as portfolio-ready JSON or a GitHub profile README Markdown table (inline or saved to `output_path`). | Local file write only when `output_path` is set |
+    User->>Agent: "Sync my GitHub repos to Notion"
+    Agent->>Server: sync_all_projects(dry_run=True, include_health_check=True)
+    Server->>GH: List public repos + extract README & manifests
+    Server->>Notion: Query existing database rows
+    Server->>DB: Check live demo URLs, detect regressions, save history
+    Server-->>Agent: Preview diff, health results, regressions, planned creates
+    Agent-->>User: Present table and request confirmation
+    User->>Agent: "Looks good, go ahead"
+    Agent->>Server: sync_all_projects(dry_run=False, include_health_check=False)
+    Server->>Notion: Create missing rows (PATCH/POST)
+    Server-->>Agent: Applied summary & per-repo status
+```
 
-## Requirements
+All diagnostic logging is directed to `stderr`, keeping `stdout` strictly clean for MCP JSON-RPC framing.
 
-- Python 3.11 or newer
-- [`uv`](https://docs.astral.sh/uv/) (recommended) or `python -m venv` + `pip`
-- A GitHub username (optional read-only token recommended)
-- A Notion integration token and shared database (required for Notion sync/diff/upsert/export)
+---
 
-## Local Installation
+## Safety & Grounding Guarantees
 
-Clone the repository and install dependencies locally.
+1. **Preview-first writes**: `upsert_notion_project` and `sync_all_projects` default to `dry_run=True` and return the exact action (`create`, `update`, or `noop`) plus field diffs before touching Notion.
+2. **Idempotent URL matching**: GitHub URLs are normalized across `http`/`https`, `www.`, trailing slashes, `.git` suffixes, `git@github.com:` SSH URLs, and query/fragment noise (`normalize_github_url`).
+3. **No silent deletions**: Rows present in Notion but absent on GitHub are reported in `in_notion_not_github` and are never deleted automatically.
+4. **No hallucinated copy or metrics**: `extract_repo_metadata`, `draft_project_copy`, and `generate_resume_bullets` ground every claim in GitHub metadata, manifest files (`requirements.txt`, `pyproject.toml`, `package.json`, `Dockerfile`), and README text.
+5. **User-agnostic**: Zero personal usernames, Notion database IDs, or project names are hardcoded in source code or tests.
 
-### Option A: `uv` (recommended)
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **Python 3.11+**
+- **[`uv`](https://docs.astral.sh/uv/)** (recommended) or `python -m venv` + `pip`
+- A GitHub username (optional fine-grained read-only token strongly recommended)
+- A Notion internal integration token and shared database (needed for Notion diff, upsert, sync, and Notion export tools)
+
+### Option A: Install with `uv` (recommended)
 
 ```bash
 git clone https://github.com/Ankit-builds1/repoledger.git
 cd repoledger
 uv sync --extra dev
+uv run pytest -v
 ```
 
-Verify the install:
-
-```bash
-uv run pytest
-```
-
-### Option B: `venv` + `pip`
+### Option B: Install with `venv` + `pip`
 
 ```bash
 git clone https://github.com/Ankit-builds1/repoledger.git
 cd repoledger
 python -m venv .venv
-# macOS / Linux:
+
+# macOS / Linux
 source .venv/bin/activate
-# Windows (PowerShell):
+
+# Windows (PowerShell)
 .venv\Scripts\Activate.ps1
 
 pip install -e ".[dev]"
-pytest
+pytest -v
 ```
 
-## Credential Setup
+> **Note on MCP SDK version:** `pyproject.toml` pins `mcp[cli]>=1.2.0,<2` because `mcp` 2.x renamed `mcp.server.fastmcp.FastMCP` to `MCPServer`. Installing via `uv sync` or `pip install -e ".[dev]"` pulls the compatible 1.x release automatically.
 
-Copy `.env.example` to `.env` and fill in your own values (`.env` and `./data/` are gitignored):
+---
+
+## Environment & Credentials Setup
+
+Create your local `.env` from the template (`.env` and `./data/` are gitignored):
 
 ```bash
 cp .env.example .env
 ```
 
-### 1. GitHub Configuration
+### 1. GitHub Token (Recommended)
 
-- `GITHUB_USERNAME`: Your GitHub username (can also be overridden per tool call).
-- `GITHUB_TOKEN` (optional): Unauthenticated GitHub REST requests are limited to 60 requests/hour. To raise the limit to 5,000 requests/hour:
-  1. Open **GitHub Settings → Developer settings → Personal access tokens → Fine-grained tokens**.
-  2. Create a token with **Public Repositories (read-only)** access (no write scopes are needed).
-  3. Paste it into `GITHUB_TOKEN` in `.env`.
+Unauthenticated GitHub API requests are capped at 60 requests/hour. To raise this to 5,000 requests/hour:
+
+1. Open **GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens**.
+2. Generate a token scoped to **Public Repositories (read-only)** (no write permissions are required).
+3. Add `GITHUB_USERNAME` and `GITHUB_TOKEN` to `.env`.
 
 ### 2. Notion Integration & Database
 
 1. Open [notion.so/my-integrations](https://www.notion.so/my-integrations) and create an **Internal integration**.
-2. Copy the integration secret into `NOTION_API_KEY` in `.env`.
-3. Create (or open) a Notion database with these default columns:
+2. Copy its secret into `NOTION_API_KEY`.
+3. Create a Notion database with the default columns below (or override names using `NOTION_PROP_*`):
 
-| Default Property Name | Notion Type | Env Override |
+| Default Column | Notion Type | Environment Override |
 | --- | --- | --- |
 | `Project Name` | Title | `NOTION_PROP_PROJECT_NAME` |
 | `GitHub URL` | URL | `NOTION_PROP_GITHUB_URL` |
@@ -113,38 +168,38 @@ cp .env.example .env
 | `Short Brief` | Text (`rich_text`) | `NOTION_PROP_SHORT_BRIEF` |
 | `Tech Stack` | Multi-select | `NOTION_PROP_TECH_STACK` |
 
-4. Copy the 32-character database ID from the Notion URL (`https://www.notion.so/<workspace>/<DATABASE_ID>?v=...`) into `NOTION_DATABASE_ID` in `.env`.
-5. **Important:** On the Notion database page, open **⋯ (top right) → Connections → Add connections** and select your integration. Without this step, Notion returns `404`.
+4. Copy the 32-character database ID from the Notion URL (`https://www.notion.so/<workspace>/<DATABASE_ID>?v=...`) into `NOTION_DATABASE_ID`.
+5. **Connect the integration to the database**: on the database page, click **⋯ (top right) → Connections → Add connections** and choose your integration. Without this step, Notion returns HTTP `404`.
 
-### 3. Optional Health Checker Settings
+### Full Environment Variable Reference
 
-| Variable | Default | Purpose |
-| --- | --- | --- |
-| `HEALTH_DB_PATH` | `./data/health_history.db` | Local SQLite database storing URL checks and regressions. |
-| `HEALTH_TIMEOUT_SECONDS` | `10.0` | Per-URL request timeout in seconds. |
-| `HEALTH_STATUS_FILE` | *(empty)* | Optional path to a local JSON file written by an external monitor (e.g., DeployGuard AI). |
+| Variable | Required | Default | Description |
+| --- | --- | --- | --- |
+| `GITHUB_USERNAME` | Yes (unless passed per call) | — | Default GitHub account to query. |
+| `GITHUB_TOKEN` | No (recommended) | — | Read-only GitHub PAT to raise rate limits. |
+| `NOTION_API_KEY` | For Notion tools | — | Internal Notion integration secret. |
+| `NOTION_DATABASE_ID` | For Notion tools | — | Target Notion database ID. |
+| `NOTION_API_VERSION` | No | `2022-06-28` | Notion REST API version header. |
+| `NOTION_PROP_PROJECT_NAME` | No | `Project Name` | Title property name in Notion. |
+| `NOTION_PROP_GITHUB_URL` | No | `GitHub URL` | GitHub repository URL property name. |
+| `NOTION_PROP_LIVE_DEMO_URL` | No | `Live Demo URL` | Live demo URL property name. |
+| `NOTION_PROP_SHORT_BRIEF` | No | `Short Brief` | Rich-text summary property name. |
+| `NOTION_PROP_TECH_STACK` | No | `Tech Stack` | Multi-select tech stack property name. |
+| `HEALTH_DB_PATH` | No | `./data/health_history.db` | Local SQLite database path for health history. |
+| `HEALTH_TIMEOUT_SECONDS` | No | `10.0` | Per-URL timeout in seconds for health checks. |
+| `HEALTH_STATUS_FILE` | No | — | Optional local JSON file from an external monitor. |
 
-#### Supported `HEALTH_STATUS_FILE` JSON Shapes
+---
 
-RepoLedger accepts any of these read-only local JSON structures and attaches matches as `external_status` in `check_demo_health`:
+## MCP Client Configuration
 
-```json
-{
-  "results": [
-    { "url": "https://app.example.com", "status": "HEALTHY", "source": "DeployGuard" }
-  ]
-}
-```
-
-It also accepts a top-level list of objects with `"url"`, an object containing `"services"`, `"urls"`, or `"checks"`, or a flat map keyed by URL.
-
-## Connecting the MCP Server
-
-Replace `/absolute/path/to/repoledger` with the actual path to your clone.
+Replace `/absolute/path/to/repoledger` with the full path to your clone (on Windows use `D:\\PROJECTS\\repoledger` or forward slashes `D:/PROJECTS/repoledger`). If your credentials live in `.env` inside the repo folder, the `env` block is optional.
 
 ### Claude Desktop
 
-Add to your `claude_desktop_config.json` (`~/Library/Application Support/Claude/claude_desktop_config.json` on macOS, `%APPDATA%\Claude\claude_desktop_config.json` on Windows):
+Config path:
+- macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`
+- Windows: `%APPDATA%\Claude\claude_desktop_config.json`
 
 ```json
 {
@@ -163,11 +218,9 @@ Add to your `claude_desktop_config.json` (`~/Library/Application Support/Claude/
 }
 ```
 
-If you keep secrets in `.env` inside the repo directory, you can omit `env` (RepoLedger loads `.env` via `python-dotenv` automatically).
-
 ### OpenAI Codex CLI
 
-Add to `~/.codex/config.toml` (or use `codex mcp add`):
+Add to `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.repoledger]
@@ -190,7 +243,7 @@ Or JSON equivalent for MCP-compatible Codex wrappers:
 
 ### Google Antigravity
 
-Add to your MCP config file:
+Add to your Antigravity MCP config:
 
 ```json
 {
@@ -203,45 +256,95 @@ Add to your MCP config file:
 }
 ```
 
-### Using a Python Virtualenv Instead of `uv`
+### Virtualenv Binary (Without `uv`)
 
-If you installed via `venv` + `pip`, point `command` directly to the virtualenv entrypoint:
+If you installed via `venv` + `pip`:
+- macOS / Linux: `"command": "/absolute/path/to/repoledger/.venv/bin/repoledger"`, `"args": []`
+- Windows: `"command": "D:\\PROJECTS\\repoledger\\.venv\\Scripts\\repoledger.exe"`, `"args": []`
 
-- macOS / Linux: `"/absolute/path/to/repoledger/.venv/bin/repoledger"` with `"args": []`
-- Windows: `"C:\\absolute\\path\\to\\repoledger\\.venv\\Scripts\\repoledger.exe"` with `"args": []`
+---
 
-## Installing the Portable Agent Skill
+## Portable Agent Skill
 
-The repository ships a standalone skill at `skills/repoledger/SKILL.md`. Copy or symlink the `skills/repoledger` folder into your agent's skills directory:
+RepoLedger includes a standalone skill definition at [`skills/repoledger/SKILL.md`](skills/repoledger/SKILL.md) with valid YAML frontmatter (`name: repoledger`).
 
-- **Google Antigravity / generic Agent Skills**: `~/.agents/skills/repoledger/`
-- **Claude Code**: `~/.claude/skills/repoledger/`
-- **Project-local**: `<your-workspace>/.agents/skills/repoledger/`
+Copy or symlink `skills/repoledger` into your client's skills folder:
 
-Once loaded, agents automatically apply RepoLedger's preview-first, confirm-before-write, and zero-fabrication rules whenever you invoke RepoLedger workflows.
+| Client / Scope | Destination |
+| --- | --- |
+| Google Antigravity / generic Agent Skills | `~/.agents/skills/repoledger/` |
+| Claude Code | `~/.claude/skills/repoledger/` |
+| Single project workspace | `<workspace>/.agents/skills/repoledger/` |
 
-## Example Prompts
+What the skill enforces:
+- Always calls `dry_run=True` previews before any Notion write.
+- Summarizes additions, field diffs, missing repos, and demo regressions before asking for confirmation.
+- Restricts descriptions, tech stacks, launch copy, and resume bullets strictly to tool output (inserting `[metric]` placeholders instead of fabricating numbers).
+- Guides users through `.env` setup and common Notion/GitHub errors without asking them to paste raw secrets into chat.
 
-- **Add a single project with a custom demo URL:**
-  > "Add my `invoice-parser` repo to Notion. Its live demo is `https://invoice-parser.example.com`. Preview the upsert first."
-- **Run a full sync:**
-  > "Run a dry-run sync of all my GitHub repos against Notion including live demo health checks. Show me what would be added and flag any broken links before writing."
-- **Audit a repo before launch:**
-  > "Audit `vector-note` for launch readiness and verify the links inside its README."
-- **Review health history & regressions:**
-  > "Show the recent health check history from SQLite and highlight any demos that regressed or failed twice in a row."
-- **Find stale or archived projects:**
-  > "Check which of my projects are archived, haven't been pushed in 180 days, or have repeatedly failing live demos."
-- **Generate grounded resume bullets:**
-  > "Extract evidence from `vector-note` and write 3 ATS-friendly ML resume bullets. Use `[metric]` placeholders where numbers aren't in the README."
-- **Draft launch copy:**
-  > "Draft a LinkedIn post and a portfolio card for `repoledger` strictly from the repository facts."
-- **Export portfolio files:**
-  > "Export my Notion project list to `./exports/projects.json` and preview a Markdown table I can paste into my GitHub profile README."
+---
 
-## Local SQLite Health Schema
+## Tool Reference (11 Tools)
 
-Health checks are persisted locally to `HEALTH_DB_PATH` (default `./data/health_history.db`):
+| Tool | Summary | Writes? |
+| --- | --- | --- |
+| `diff_github_vs_notion` | Diff public GitHub repos vs. Notion rows by normalized URL. | No |
+| `extract_repo_metadata` | Extract grounded description, topics, language, license, homepage, README snippet, and manifest tech stack hints. | No |
+| `check_demo_health` | Check URLs concurrently (`HEAD` → `GET` fallback), flag regressions vs. SQLite history, and optionally save records. | Local SQLite (when `save_history=True`) |
+| `get_health_history` | Query recent SQLite check entries, consecutive failures, and recent regressions. | No |
+| `upsert_notion_project` | Create or update a Notion row matched by normalized `GitHub URL`. | Notion (only when `dry_run=False`) |
+| `sync_all_projects` | End-to-end diff, metadata extraction, optional demo health checks, and preview/apply Notion creates. | Notion (only when `dry_run=False`) |
+| `audit_repo` | Evaluate launch readiness (README, description, license, topics, homepage/demo URL, optional README link checks). | No |
+| `find_stale_or_archived_projects` | Cross-reference GitHub, Notion (when configured), and SQLite history for archived, stale, or failing-demo projects. | No |
+| `draft_project_copy` | Package verified repo facts + format brief for `"portfolio_card"`, `"linkedin"`, or `"x_post"`. | No |
+| `generate_resume_bullets` | Extract grounded architecture/tool evidence and verbatim README metrics with `[metric]` placeholder rules. | No |
+| `export_projects` | Export Notion or GitHub projects to portfolio JSON or a GitHub profile Markdown table. | Local file (only when `output_path` is set) |
+
+<details>
+<summary><strong>Expand exact Python signatures and return fields</strong></summary>
+
+1. **`diff_github_vs_notion(github_username: str | None = None, include_forks: bool = False)`**
+   Returns `missing_in_notion`, `in_notion_not_github`, `matched`, `notion_rows_without_github_url`, `total_github_repos`, `total_notion_rows`, `github_username`, `include_forks`.
+
+2. **`extract_repo_metadata(repo_name: str, github_username: str | None = None)`**
+   Returns `project_name`, `repo_name`, `owner`, `github_url`, `live_demo_url`, `short_brief`, `tech_stack`, `last_pushed_at`, `archived`, `is_fork`, `description`, `topics`, `primary_language`, `license`, `stars`, `forks`, `open_issues`, `default_branch`, `manifests_found`, `readme_present`, `readme_length`, `readme_snippet`.
+
+3. **`check_demo_health(urls: list[str], save_history: bool = True)`**
+   Returns `total_checked`, `healthy_count`, `unhealthy_count`, `regression_count`, `save_history`, `db_path`, `external_status_file_used`, and per-URL `results` (`url`, `status`, `status_code`, `latency_ms`, `final_url`, `error`, `checked_at`, `previous_status`, `regression`, `history_saved`, optional `external_status`).
+
+4. **`get_health_history(url: str | None = None, limit: int = 20)`**
+   Returns `db_path`, `query_url`, `limit`, `total_entries_returned`, `entries`, `summary_by_url` (including `consecutive_failures` and `regression_count`), and `recent_regressions`.
+
+5. **`upsert_notion_project(project_name: str, github_url: str, live_demo_url: str | None, short_brief: str, tech_stack: list[str], dry_run: bool = True)`**
+   Returns `action` (`create` | `update` | `noop`), `dry_run`, `applied`, `page_id`, `changes` (`from`/`to` diff), normalized payload fields, and `property_mapping`.
+
+6. **`sync_all_projects(dry_run: bool = True, include_health_check: bool = True, github_username: str | None = None)`**
+   Returns `dry_run`, `github_username`, `summary`, `projects`, `in_notion_not_github`, `health_checks`, `regressions`, `extraction_errors`, `write_errors`.
+
+7. **`audit_repo(repo_name: str, github_username: str | None = None, check_readme_links: bool = False)`**
+   Returns `repo_name`, `github_url`, `archived`, `score` (`passed`, `applicable`, `percent`), `checklist`, `issues` (sorted `high` → `medium` → `low`), and `prioritized_fixes`.
+
+8. **`find_stale_or_archived_projects(stale_days: int = 180, include_forks: bool = False, github_username: str | None = None)`**
+   Returns `stale_days_threshold`, `min_consecutive_failures`, `notion_cross_referenced`, `archived_projects`, `stale_projects`, `unhealthy_demo_projects`, `flagged_projects`, `summary`, and optional `warnings` (if Notion is unconfigured, GitHub + SQLite checks still run).
+
+9. **`draft_project_copy(repo_name: str, format: str = "portfolio_card", github_username: str | None = None)`**
+   Valid formats: `"portfolio_card"`, `"linkedin"`, `"x_post"`. Returns `format`, `facts`, `format_brief`, and `grounding_rules`.
+
+10. **`generate_resume_bullets(repo_name: str, role_focus: str = "software", max_bullets: int = 3, github_username: str | None = None)`**
+    Built-in focus profiles for `"software"`, `"ml"`, `"backend"`, `"fullstack"`, `"data"`, `"devops"` (custom strings also accepted). Clamps `max_bullets` to `1..6`. Returns `role_focus`, `max_bullets`, `evidence` (including `verbatim_metrics_found`), `role_focus_guidance`, and `drafting_constraints`.
+
+11. **`export_projects(output_format: str = "json", output_path: str | None = None, source: str = "notion")`**
+    Valid formats: `"json"`, `"markdown"`. Valid sources: `"notion"`, `"github"`. When `output_path` is provided, writes UTF-8 and returns `output_path`, `overwrote_existing`, `bytes_written`, and `preview`; otherwise returns full `content`.
+
+</details>
+
+---
+
+## Live Demo Health History & External Monitors
+
+### SQLite Schema
+
+Stored at `HEALTH_DB_PATH` (default `./data/health_history.db`) using Python's built-in `sqlite3` module:
 
 ```sql
 CREATE TABLE IF NOT EXISTS health_checks (
@@ -255,24 +358,109 @@ CREATE TABLE IF NOT EXISTS health_checks (
     error TEXT,
     regression INTEGER NOT NULL DEFAULT 0,
     previous_status TEXT,
-    checked_at TEXT NOT NULL         -- UTC ISO-8601 timestamp
+    checked_at TEXT NOT NULL         -- UTC ISO-8601
 );
+
+CREATE INDEX IF NOT EXISTS idx_health_url_time
+    ON health_checks (normalized_url, checked_at DESC, id DESC);
 ```
 
-A row sets `regression = 1` whenever the URL's previous recorded status was `HEALTHY` and its new status is `DOWN` or `TIMEOUT`.
+- **Status classification**: `200–399` → `HEALTHY`, `400+` or request error → `DOWN`, timeout → `TIMEOUT`, malformed/non-HTTP(S) URL → `INVALID`.
+- **Fallback behavior**: Sends `HEAD` first; retries with `GET` on HTTP `400`, `403`, `405`, or `501`.
+- **Regression rule**: `regression = 1` when `previous_status == "HEALTHY"` and `current_status` is `DOWN` or `TIMEOUT`.
+
+### Optional `HEALTH_STATUS_FILE` Integration
+
+To enrich `check_demo_health` results with output from an external monitor (such as DeployGuard AI), set `HEALTH_STATUS_FILE` in `.env` to a local JSON file. Any of these shapes is accepted:
+
+```json
+{
+  "results": [
+    { "url": "https://app.example.com", "status": "HEALTHY", "source": "DeployGuard" }
+  ]
+}
+```
+
+- Top-level array of objects containing `"url"`
+- Object containing `"results"`, `"services"`, `"urls"`, or `"checks"`
+- Flat dictionary keyed by URL (`{"https://app.example.com": {"status": "HEALTHY"}}`)
+
+Missing or malformed files log a warning to `stderr` and are skipped safely.
+
+---
+
+## Portfolio Exports
+
+### JSON (`output_format="json"`)
+
+```json
+{
+  "source": "notion",
+  "count": 1,
+  "projects": [
+    {
+      "project_name": "vector-note",
+      "github_url": "https://github.com/example-dev/vector-note",
+      "live_demo_url": "https://vectornote.example.com",
+      "short_brief": "Local semantic search engine for markdown notes.",
+      "tech_stack": ["Python", "FastAPI", "FAISS"],
+      "last_pushed_at": null,
+      "archived": false
+    }
+  ]
+}
+```
+
+### Markdown (`output_format="markdown"`)
+
+Pipes (`|`) and newlines inside project names, briefs, and tech stacks are escaped automatically so generated tables render cleanly in GitHub profile READMEs.
+
+```markdown
+| Project | Brief | Tech Stack | Links |
+| --- | --- | --- | --- |
+| **vector-note** | Local semantic search engine for markdown notes. | Python, FastAPI, FAISS | [GitHub](https://github.com/example-dev/vector-note) · [Live Demo](https://vectornote.example.com) |
+```
+
+---
+
+## Prompt Cookbook
+
+Try these prompts once RepoLedger is connected:
+
+- **Single project with custom demo URL override:**
+  > "Add my `invoice-parser` repo to Notion. Its live demo is `https://invoice-parser.example.com`. Verify the link and preview the upsert before writing."
+- **Full inventory sync:**
+  > "Run a dry-run sync of my GitHub repos to Notion including live demo health checks. Highlight any regressions or Notion-only rows before applying."
+- **Launch-readiness audit:**
+  > "Audit `vector-note` for launch readiness and verify the links inside its README."
+- **Health history review:**
+  > "Show the last 20 entries in my health history DB and list any demos with consecutive failures or recent regressions."
+- **Stale & archived cleanup:**
+  > "Find projects that are archived, haven't had a push in 180 days, or failed 2+ consecutive health checks."
+- **Grounded launch copy:**
+  > "Draft a `portfolio_card`, a `linkedin` post, and an `x_post` for `vector-note` strictly from verified repository facts."
+- **ATS resume bullets:**
+  > "Generate 3 ML-focused resume bullets for `vector-note` using only verified repo evidence and `[metric]` placeholders where numbers are absent."
+- **Portfolio & profile README export:**
+  > "Export my Notion projects to `./exports/projects.json` and print a Markdown table for my GitHub profile README."
+
+---
 
 ## Troubleshooting
 
 | Symptom | Cause & Fix |
 | --- | --- |
-| Notion returns `404` | Verify `NOTION_DATABASE_ID` and connect your integration under the database's **⋯ → Connections** menu. |
-| Notion returns `401` | Re-copy `NOTION_API_KEY` into `.env` without surrounding quotes or extra whitespace. |
-| Columns appear blank or writes fail | Confirm column names and types match the defaults above, or override them with `NOTION_PROP_*` env vars. |
-| GitHub `403` / `429` rate limit | Add a read-only fine-grained `GITHUB_TOKEN` to `.env`. |
-| MCP client fails to parse JSON | Ensure no wrapper script prints to `stdout`. RepoLedger logs exclusively to `stderr`. |
-| Live demo falsely marked `DOWN` | Some hosts reject `HEAD`; RepoLedger automatically retries `400`, `403`, `405`, and `501` with `GET`. Check `error` and `status_code` in the tool output. |
+| Notion returns `404` | Verify `NOTION_DATABASE_ID` and add the integration via **⋯ → Connections → Add connections** on the database page. |
+| Notion returns `401` | Re-copy `NOTION_API_KEY` into `.env` without surrounding quotes or trailing spaces. |
+| Blank fields or Notion schema error | Confirm column names and types match the table in [Environment & Credentials Setup](#2-notion-integration--database), or override via `NOTION_PROP_*`. |
+| GitHub `403` / `429` rate limit | Add a read-only fine-grained `GITHUB_TOKEN` in `.env` (raises limit from 60 to 5,000 req/hr). |
+| `ModuleNotFoundError: No module named 'mcp.server.fastmcp'` | You have `mcp` 2.x installed. Run `uv sync --extra dev` or `pip install "mcp[cli]>=1.2.0,<2"`. |
+| MCP client fails to parse JSON | Check that no wrapper script prints to `stdout`. RepoLedger logs exclusively to `stderr`. |
+| Demo flagged `DOWN` even though it loads in a browser | Some hosts block `HEAD`; RepoLedger retries `400`, `403`, `405`, and `501` with `GET`. Inspect `status_code` and `error` in the result. |
 
-## Development
+---
+
+## Project Layout & Development
 
 ```text
 repoledger/
@@ -299,22 +487,40 @@ repoledger/
 ├── .gitignore
 ├── LICENSE
 ├── pyproject.toml
+├── uv.lock
 └── README.md
 ```
 
-Run tests locally (all HTTP calls are mocked via `httpx.MockTransport`, and SQLite uses temporary paths):
+### Running Tests
+
+All unit tests run offline using `httpx.MockTransport` and temporary SQLite databases:
 
 ```bash
 uv run pytest -v
 ```
 
+Current suite covers URL normalization, fork filtering, dry-run vs. applied Notion upserts, custom property maps, manifest parsing (`requirements.txt`, `pyproject.toml`, `package.json`, `Dockerfile`), missing READMEs, rate limits, `HEAD`→`GET` fallback, timeout/invalid handling, SQLite regression detection, external JSON status shapes, launch audits, stale/archived cross-referencing, and JSON/Markdown exports.
+
+### Extending RepoLedger
+
+- **Recognize additional packages or topics**: add entries to `PACKAGE_DISPLAY_MAP` or `TOPIC_DISPLAY_MAP` in `src/repoledger/github_client.py`.
+- **Add custom Notion column names**: set `NOTION_PROP_*` in `.env` — no code changes required.
+- **Verify zero `stdout` leaks after edits**:
+  ```bash
+  uv run python -c "import asyncio, io, contextlib, sys; buf = io.StringIO(); cm = contextlib.redirect_stdout(buf); cm.__enter__(); from repoledger.server import mcp; tools = asyncio.run(mcp.list_tools()); cm.__exit__(None, None, None); sys.__stdout__.write(f'STDOUT_LEAK_BYTES={len(buf.getvalue())} TOOL_COUNT={len(tools)}\n')"
+  ```
+
+---
+
 ## Security & Privacy
 
-- All API tokens stay in your local `.env` or MCP client config.
-- `.env` and `./data/` are excluded by `.gitignore`.
-- RepoLedger never sends your Notion data, GitHub tokens, or health history to any third-party telemetry service.
-- Write operations default to `dry_run=True` to prevent accidental mutations.
+- Tokens stay strictly in your local `.env` or MCP client configuration.
+- `.env`, `*.db`, and `./data/` are excluded by `.gitignore`.
+- RepoLedger makes outbound HTTP requests only to GitHub, Notion, and URLs you explicitly pass to `check_demo_health`, `sync_all_projects`, or `audit_repo(check_readme_links=True)`.
+- Notion multi-select values sanitize commas automatically to avoid API errors, and `rich_text` values truncate safely to Notion's 2,000-character limit.
+
+---
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+Released under the [MIT License](LICENSE).
